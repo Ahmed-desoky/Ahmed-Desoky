@@ -1,5 +1,5 @@
 'use client'
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import Sidebar from '@/components/layout/Sidebar'
 import Topbar from '@/components/layout/Topbar'
@@ -8,13 +8,19 @@ import { useAuthStore } from '@/store/auth.store'
 export default function DashboardLayout({ children }: { children: React.ReactNode }) {
   const router = useRouter()
   const isAuthenticated = useAuthStore(s => s.isAuthenticated)
+  const [hydrated, setHydrated] = useState(false)
 
   useEffect(() => {
-    if (!isAuthenticated) {
+    setHydrated(true)
+  }, [])
+
+  useEffect(() => {
+    if (hydrated && !isAuthenticated) {
       router.replace('/login')
     }
-  }, [isAuthenticated, router])
+  }, [hydrated, isAuthenticated, router])
 
+  if (!hydrated) return null
   if (!isAuthenticated) return null
 
   return (
