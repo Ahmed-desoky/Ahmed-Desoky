@@ -116,6 +116,27 @@ class Levels:
         s = hit[np.argmax(hit[:, 1] - hit[:, 0])]
         return float(s[0]), float(s[1])
 
+    def phrases(self, dur: float, min_pause: float = 0.3, max_len: float = 28.0) -> list[tuple[float, float]]:
+        """Stretches of speech between pauses, each at most max_len seconds (Whisper's window is 30 s)."""
+        pauses = [(s, e) for s, e in self.regions.tolist() if e - s >= min_pause]
+        edges = [0.0] + [x for p in pauses for x in p] + [dur]
+        out = []
+
+        def add(a, b):
+            if b - a <= max_len:
+                out.append((a, b))
+                return
+            # No pause long enough: split at the quietest moment of the middle part.
+            i0, i1 = int((a + (b - a) * 0.3) * SR / HOP), int((a + (b - a) * 0.7) * SR / HOP)
+            m = (i0 + int(self.db[i0:i1].argmin())) * HOP / SR
+            add(a, m)
+            add(m, b)
+
+        for a, b in zip(edges[::2], edges[1::2]):
+            if b - a >= 0.25:
+                add(a, b)
+        return out
+
     def isolated_clicks(self, words: list[dict], max_len=0.35, min_sil=0.60) -> list[tuple[float, float]]:
         """Short bursts alone inside a long silence. Anything the transcript heard as a word is not a click."""
         r, out = self.regions, []

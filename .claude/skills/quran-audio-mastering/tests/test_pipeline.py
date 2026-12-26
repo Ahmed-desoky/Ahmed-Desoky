@@ -121,7 +121,7 @@ def case_plan_and_stale_cache(d):
     other = d / "other.wav"
     other.write_bytes(src.read_bytes() + b"\0\0")
     try:
-        transcribe(other, "/nonexistent/model", d / "transcript_cache.json", False)
+        transcribe(other, "/nonexistent/model", d / "transcript_cache.json", False, [(0, 1)])
         raise AssertionError("stale cache was used")
     except AssertionError:
         raise

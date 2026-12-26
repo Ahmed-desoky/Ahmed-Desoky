@@ -16,7 +16,7 @@ uv venv --python 3.12 .venv && uv pip install --python .venv/bin/python -r requi
 .venv/bin/python -u scripts/process_quran.py --input "in.mp3" --output "out/final.mp3"
 ```
 
-The first run downloads the Whisper model from huggingface.co. `large-v3` is the default because word accuracy decides how well retakes are found; on a slow CPU use `--model medium`. Run long recordings in the background.
+The first run downloads the Whisper model from huggingface.co (files come from us.aws.cdn.hf.co; in a restricted network set `HF_HUB_DISABLE_XET=1`). `large-v3` is the default because word accuracy decides how well retakes are found; on a slow CPU use `--model medium`, which took about half the recording's length on 4 cores. Run long recordings in the background.
 
 If the user has not chosen a sound yet, run `--preview` first: it renders the same 40 seconds in every reverb preset (`preview_*.mp3`) in under a minute, without transcription. Send them and let the user choose by ear.
 
@@ -45,6 +45,7 @@ A run rewrites its own outputs in the output folder; the input is never overwrit
 
 ## How it works
 
+- **Transcription:** each phrase between two pauses is transcribed separately. On a real recitation with 4 planted retakes, transcribing the file in one go made Whisper swallow 3 of them, because it writes the fluent text it expects. Do not merge phrases to save time.
 - **Alignment** (`quran_align.py`): Whisper words are matched to the Quran text with a Viterbi search. A retake is the reciter's position moving backwards. This is why similar neighbours (94:5-6, 99:7-8, 109:3-5) are safe, and why retakes inside a segment or spanning several ayat are found. The last complete take is kept; an abandoned last attempt is dropped. Below 60% match nothing is deleted.
 - **Not deleted, only reported:** a whole surah recited again, a second take that lacks words the first had, and going back without a pause (normal waqf practice, and the cut would be audible).
 - **Cuts** (`audio_dsp.py`): placed inside real silences and joined with a 50 ms equal-power crossfade. Silence is judged relative to each recording's loudness and noise floor, so quiet and noisy files work.

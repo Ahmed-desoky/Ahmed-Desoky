@@ -16,7 +16,7 @@ import numpy as np
 import audio_dsp as dsp
 from audio_dsp import SR
 
-CACHE_VERSION = 2
+CACHE_VERSION = 3
 
 
 def ts(seconds: float) -> str:
@@ -32,8 +32,12 @@ def fingerprint(path: Path) -> str:
     return h.hexdigest()
 
 
-def transcribe(path: Path, model_name: str, cache: Path, force: bool) -> list[dict]:
-    """Word-level transcript, cached per input file and model."""
+def transcribe(path: Path, model_name: str, cache: Path, force: bool, phrases: list[tuple[float, float]]) -> list[dict]:
+    """Word-level transcript, cached per input file and model.
+
+    Each phrase between two pauses is transcribed on its own. Given a longer stretch, Whisper writes the
+    fluent text it expects and silently swallows false starts and repeats, which are what we look for.
+    """
     key = {"version": CACHE_VERSION, "sha256": fingerprint(path), "model": model_name}
     if cache.exists() and not force:
         data = json.loads(cache.read_text(encoding="utf-8"))
@@ -41,29 +45,33 @@ def transcribe(path: Path, model_name: str, cache: Path, force: bool) -> list[di
             print(f"[1/4] Using cached transcript ({len(data['words'])} words)")
             return data["words"]
         print("[1/4] Cached transcript belongs to another file or model; transcribing again")
-    from faster_whisper import WhisperModel
+    from faster_whisper import BatchedInferencePipeline, WhisperModel
 
     pcm = dsp.ff("-v", "error", "-i", path, "-vn", "-f", "f32le", "-ac", "1", "-ar", "16000", "pipe:1").stdout
     pcm = np.frombuffer(pcm, dtype=np.float32)
-    print(f"[1/4] Transcribing {ts(len(pcm) / 16000)} with '{model_name}'...", flush=True)
+    total = len(pcm) / 16000
+    print(f"[1/4] Transcribing {ts(total)} in {len(phrases)} phrases with '{model_name}'...", flush=True)
     t0 = time.time()
     try:
         model = WhisperModel(model_name, device="cuda", compute_type="float16")
     except Exception:
         model = WhisperModel(model_name, device="cpu", compute_type="int8", cpu_threads=os.cpu_count() or 4)
-    segs, _ = model.transcribe(
-        pcm, language="ar", beam_size=5, word_timestamps=True, vad_filter=True,
-        vad_parameters={"min_silence_duration_ms": 500},
-        # With previous text as context Whisper tends to skip or loop on repeated phrases, i.e. on retakes.
-        condition_on_previous_text=False,
+    clips = [{"start": max(0.0, a - 0.12), "end": min(total, b + 0.12)} for a, b in phrases]
+    segs, _ = BatchedInferencePipeline(model).transcribe(
+        pcm, language="ar", beam_size=5, batch_size=8, word_timestamps=True, vad_filter=False,
+        clip_timestamps=clips, condition_on_previous_text=False,
     )
     words, mark = [], 300
     for seg in segs:
+        mid = (seg.start + seg.end) / 2
+        lo, hi = min(phrases, key=lambda p: max(p[0] - mid, mid - p[1], 0))
         for w in seg.words or []:
-            words.append({"start": round(float(w.start), 3), "end": round(float(w.end), 3), "text": w.word.strip(), "p": round(float(w.probability), 2)})
+            a, b = min(max(float(w.start), lo), hi), max(min(float(w.end), hi), lo)
+            words.append({"start": round(a, 3), "end": round(max(a, b), 3), "text": w.word.strip(), "p": round(float(w.probability), 2)})
         if seg.end > mark:
             print(f"    ...{ts(seg.end)}", flush=True)
             mark = seg.end + 300
+    words.sort(key=lambda w: (w["start"], w["end"]))
     print(f"[1/4] {len(words)} words in {time.time() - t0:.0f}s")
     cache.write_text(json.dumps({"key": key, "words": words}, ensure_ascii=False), encoding="utf-8")
     return words
@@ -302,7 +310,7 @@ def run(a, out_dir: Path, tmp: Path) -> None:
 
     words, text = [], {"ok": False, "matched": 0.0, "edits": [], "sections": [], "foreign": [], "coverage": None}
     if not a.no_transcribe:
-        words = transcribe(a.input, a.model, out_dir / "transcript_cache.json", a.retranscribe)
+        words = transcribe(a.input, a.model, out_dir / "transcript_cache.json", a.retranscribe, lv.phrases(dur))
         text.update(analyse_text(words, [int(x) for x in a.surahs.split(",")] if a.surahs else None))
         if not text["ok"]:
             warnings.append(f"التفريغ لا يطابق نص المصحف بدرجة كافية ({text['matched'] * 100:.0f}%)، جرّب موديل أكبر")
